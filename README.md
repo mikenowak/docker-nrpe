@@ -123,6 +123,17 @@ cd docker-nrpe
 docker build -t local/nrpe .
 ```
 
+## Testing
+
+`test.sh` starts the image and checks that NRPE boots, answers `check_nrpe`, runs commands (including one through `sudo`), and that every custom plugin loads. It needs a running Docker daemon.
+
+```bash
+./test.sh              # build the image from this directory and test it
+./test.sh local/nrpe   # test an existing image
+```
+
+The same script runs in GitHub Actions before the image is pushed to Docker Hub.
+
 ## Attributions
 
 This container includes monitoring scripts from various sources:
