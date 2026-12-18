@@ -1,0 +1,129 @@
+#!/bin/bash
+#
+# Smoke test: starts the image, then checks that NRPE boots and answers.
+#
+# Usage: ./test.sh [image]
+#   image  Image to test. If omitted, the image is built from this directory.
+#
+# Requires a running Docker daemon with its socket at /var/run/docker.sock.
+
+set -u
+
+cd "$(dirname "$0")" || exit 1
+
+IMAGE="${1:-}"
+NAME="nrpe-test-$$"
+CLIENT="${NAME}-client"
+NAGIOS_SERVER="192.0.2.10"
+PLUGIN_DIR="/usr/lib/monitoring-plugins"
+# check_nrpe is not part of the image, so it runs from a throwaway container
+# built on the same base image as the Dockerfile.
+CLIENT_IMAGE="$(sed -n 's/^FROM[[:space:]]*//p' Dockerfile | head -1)"
+
+# Plugins that are known not to load in the image (space separated). They are
+# reported but do not fail the run.
+KNOWN_BROKEN=""
+
+failures=0
+
+pass() { echo "PASS  $1"; }
+fail() {
+    echo "FAIL  $1"
+    [ -n "${2:-}" ] && echo "$2" | sed 's/^/      /'
+    failures=$((failures + 1))
+}
+
+cleanup() {
+    docker rm -f "$CLIENT" "$NAME" >/dev/null 2>&1
+}
+trap cleanup EXIT
+
+nrpe() {
+    docker exec "$CLIENT" /usr/lib/nagios/plugins/check_nrpe -H 127.0.0.1 "$@" 2>&1
+}
+
+# Runs a command through NRPE and expects exit code 0.
+expect_ok() {
+    local label="$1"
+    shift
+    local out
+    if out=$(nrpe "$@"); then
+        pass "$label"
+    else
+        fail "$label" "$out"
+    fi
+}
+
+if [ -z "$IMAGE" ]; then
+    IMAGE="nrpe:test"
+    echo "Building $IMAGE"
+    docker build -q -t "$IMAGE" . >/dev/null || { echo "FAIL  image build"; exit 1; }
+fi
+echo "Testing $IMAGE"
+
+# 1. Container starts and stays up
+docker run -d --name "$NAME" \
+    -e NAGIOS_SERVER="$NAGIOS_SERVER" \
+    -v /var/run/docker.sock:/var/run/docker.sock \
+    "$IMAGE" >/dev/null || { echo "FAIL  container start"; exit 1; }
+
+docker run -d --name "$CLIENT" --network "container:$NAME" \
+    "$CLIENT_IMAGE" sleep 600 >/dev/null \
+    && docker exec "$CLIENT" apk add --no-cache -q nrpe-plugin \
+    || { echo "FAIL  could not set up the check_nrpe client container"; exit 1; }
+
+# 2. NRPE responds (wait up to 30 seconds for it to boot)
+version=""
+for _ in $(seq 1 30); do
+    version=$(nrpe) && break
+    sleep 1
+done
+case "$version" in
+    "NRPE v"*) pass "NRPE responds ($version)" ;;
+    *) fail "NRPE responds" "$version"$'\n'"$(docker logs "$NAME" 2>&1 | tail -20)" ;;
+esac
+
+if [ "$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = "true" ]; then
+    pass "container is still running"
+else
+    fail "container is still running" "$(docker logs "$NAME" 2>&1 | tail -20)"
+fi
+
+# 3. Commands run end to end with arguments
+expect_ok "check_load via NRPE" -c check_load -a "-w 1000,1000,1000 -c 2000,2000,2000"
+expect_ok "check_memory via NRPE" -c check_memory -a "-w 99 -c 100"
+
+# 4. Commands that go through sudo work
+expect_ok "check_docker via NRPE (sudo)" -c check_docker -a "--status running --containers $NAME"
+
+# 5. NAGIOS_SERVER is applied to allowed_hosts
+allowed=$(docker exec "$NAME" grep '^allowed_hosts=' /etc/nrpe.cfg 2>&1)
+if [ "$allowed" = "allowed_hosts=127.0.0.1,$NAGIOS_SERVER" ]; then
+    pass "NAGIOS_SERVER applied to allowed_hosts"
+else
+    fail "NAGIOS_SERVER applied to allowed_hosts" "$allowed"
+fi
+
+# 6. Every custom plugin loads with its interpreter and libraries
+for plugin in check_*; do
+    path="$PLUGIN_DIR/$plugin"
+    case "$(head -1 "$plugin")" in
+        *perl*)       cmd="perl -c $path" ;;
+        *bash*|*/sh*) cmd="bash -n $path" ;;
+        *)            cmd="$path --help" ;;
+    esac
+    if out=$(docker exec "$NAME" sh -c "$cmd" 2>&1); then
+        pass "$plugin loads"
+    elif echo " $KNOWN_BROKEN " | grep -q " $plugin "; then
+        echo "SKIP  $plugin loads (known broken)"
+    else
+        fail "$plugin loads" "$(echo "$out" | head -5)"
+    fi
+done
+
+echo
+if [ "$failures" -gt 0 ]; then
+    echo "$failures test(s) failed"
+    exit 1
+fi
+echo "All tests passed"
