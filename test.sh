@@ -20,9 +20,9 @@ PLUGIN_DIR="/usr/lib/monitoring-plugins"
 # built on the same base image as the Dockerfile.
 CLIENT_IMAGE="$(sed -n 's/^FROM[[:space:]]*//p' Dockerfile | head -1)"
 
-# Plugins that are known not to load in the image. They are reported but do
-# not fail the run. Remove an entry once the plugin is fixed.
-KNOWN_BROKEN="check_file_count"
+# Plugins that are known not to load in the image (space separated). They are
+# reported but do not fail the run.
+KNOWN_BROKEN=""
 
 failures=0
 
