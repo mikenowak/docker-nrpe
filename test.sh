@@ -89,6 +89,20 @@ else
     fail "container is still running" "$(docker logs "$NAME" 2>&1 | tail -20)"
 fi
 
+# The image's HEALTHCHECK reports healthy (wait up to 60 seconds)
+health=""
+for _ in $(seq 1 60); do
+    health=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$NAME" 2>&1)
+    [ "$health" = "healthy" ] && break
+    [ "$health" = "none" ] && break
+    sleep 1
+done
+if [ "$health" = "healthy" ]; then
+    pass "healthcheck reports healthy"
+else
+    fail "healthcheck reports healthy" "status: $health"$'\n'"$(docker inspect -f '{{range .State.Health.Log}}{{.Output}}{{end}}' "$NAME" 2>&1 | tail -5)"
+fi
+
 # 3. Commands run end to end with arguments
 expect_ok "check_load via NRPE" -c check_load -a "-w 1000,1000,1000 -c 2000,2000,2000"
 expect_ok "check_memory via NRPE" -c check_memory -a "-w 99 -c 100"

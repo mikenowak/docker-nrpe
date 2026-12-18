@@ -4,6 +4,7 @@ RUN apk add --no-cache \
     monitoring-plugins \
     nagios-plugins-all \
     nrpe \
+    nrpe-plugin \
     perl \
     perl-class-accessor \
     perl-config-tiny \
@@ -28,5 +29,9 @@ COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
 EXPOSE 5666
+
+# check_nrpe exits 2 or 3 on failure, Docker only accepts 0 or 1
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --start-interval=5s --retries=3 \
+    CMD /usr/lib/nagios/plugins/check_nrpe -H 127.0.0.1 -t 5 || exit 1
 
 ENTRYPOINT ["/entrypoint.sh"]
