@@ -107,6 +107,17 @@ Swarm services do not support `privileged`, `pid: host` or `ipc: host`, so check
 
 If you need those checks, run the container on each node with the Docker Compose example above instead of as a stack. `check_swarm` only returns swarm information on manager nodes.
 
+## Health Check
+
+The image has a `HEALTHCHECK` that runs `check_nrpe -H 127.0.0.1` every 30 seconds, so `docker ps` shows whether NRPE is answering:
+
+```
+STATUS
+Up 6 hours (healthy)
+```
+
+The container is marked `unhealthy` after three failed checks in a row. Plain Docker and Compose only report this status, while Swarm replaces an unhealthy task.
+
 ## Security Considerations
 
 - Container runs with privileged access
