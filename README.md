@@ -68,6 +68,45 @@ services:
     restart: unless-stopped
 ```
 
+### Docker Swarm Example
+
+To run one NRPE instance on every node of a swarm, deploy it as a global service on the host network:
+
+```yaml
+services:
+  nrpe:
+    image: mikenowak/nrpe
+    environment:
+      - NAGIOS_SERVER=1.2.3.4
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:rw
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    networks:
+      - host
+    deploy:
+      mode: global
+      restart_policy:
+        condition: any
+
+networks:
+  host:
+    name: host
+    external: true
+```
+
+```bash
+docker stack deploy -c docker-compose.yml nrpe
+```
+
+Swarm services do not support `privileged`, `pid: host` or `ipc: host`, so checks that need the host's namespaces do not work in this mode:
+
+- `check_procs` only sees the processes inside the container
+- `check_container_updates` and `check_flatcar_updates` fail, because they use `nsenter` to reach the host
+
+If you need those checks, run the container on each node with the Docker Compose example above instead of as a stack. `check_swarm` only returns swarm information on manager nodes.
+
 ## Security Considerations
 
 - Container runs with privileged access
