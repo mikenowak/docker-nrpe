@@ -914,17 +914,19 @@ def socketfile_permissions_failure(parsed_args):
 
 def print_results():
     if no_ok or no_unknown:
+        # Local change to upstream 2.2.0: with both options given, the second
+        # filter started again from the full list and put the "OK"s back.
+        filtered_messages = messages
         if no_ok:
           # Remove all the "OK"s
-          filtered_messages = [message for message in messages if not message.startswith('OK: ')]
+          filtered_messages = [message for message in filtered_messages if not message.startswith('OK: ')]
         if no_unknown:
           # Remove all the "UNKNOWN"s
-          filtered_messages = [message for message in messages if not message.startswith('UNKNOWN: ')]
+          filtered_messages = [message for message in filtered_messages if not message.startswith('UNKNOWN: ')]
         if len(filtered_messages) == 0:
-            if no_ok:
-              messages_concat = 'OK'
-            if no_unknown:
-              messages_concat = 'UNKNOWN'
+            # Nothing left to report. Only when the "OK"s were kept can the
+            # removed messages all have been "UNKNOWN".
+            messages_concat = 'OK' if no_ok else 'UNKNOWN'
         else:
             messages_concat = '; '.join(filtered_messages)
 

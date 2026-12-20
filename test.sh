@@ -109,6 +109,15 @@ expect_ok "check_memory via NRPE" -c check_memory -a "-w 99 -c 100"
 
 # 4. Commands that go through sudo work
 expect_ok "check_docker via NRPE (sudo)" -c check_docker -a "--status running --containers $NAME"
+# The fixed-argument variants answer; whether the host's other containers are
+# all well is not this test's business, so only a readable answer is asked for.
+for c in check_docker_health check_docker_status; do
+    out=$(nrpe -c "$c")
+    case "$out" in
+        OK*|WARNING*|CRITICAL*) pass "$c via NRPE answers" ;;
+        *) fail "$c via NRPE answers" "$out" ;;
+    esac
+done
 
 # 5. NAGIOS_SERVER is applied to allowed_hosts
 allowed=$(docker exec "$NAME" grep '^allowed_hosts=' /etc/nrpe.cfg 2>&1)
