@@ -103,7 +103,7 @@ docker stack deploy -c docker-compose.yml nrpe
 Swarm services do not support `privileged`, `pid: host` or `ipc: host`, so checks that need the host's namespaces do not work in this mode:
 
 - `check_procs` only sees the processes inside the container
-- `check_container_updates` and `check_flatcar_updates` fail, because they use `nsenter` to reach the host
+- `check_container_updates`, `check_flatcar_updates` and `check_time_sync` fail, because they use `nsenter` to reach the host
 
 If you need those checks, run the container on each node with the Docker Compose example above instead of as a stack. `check_swarm` only returns swarm information on manager nodes.
 
@@ -153,6 +153,7 @@ This container includes monitoring scripts from various sources:
 - check_cpu_stats.sh, check_memory: Originally from Opsview (version unknown)
 - check_docker and check_swarm: https://github.com/timdaman/check_docker
 - check_backup: Custom script by the container author
+- check_time_sync: Custom script by the container author; reads the host's clock state from chrony or systemd-timesyncd
 
 Some scripts included in this container come from sources that can no longer be properly attributed due to the age of the project (originally created in 2017). Apologies to the original authors where proper attribution couldn't be maintained.
 
