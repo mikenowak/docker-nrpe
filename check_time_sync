@@ -1,0 +1,96 @@
+#!/bin/bash
+
+# check_time_sync
+# Nagios plugin: is the host's clock synchronised, and how far off is it?
+# Works with chrony and with systemd-timesyncd, whichever the host runs.
+# Designed to run from within a privileged container with host access
+# (--pid=host): the host's own tools are run in its mount namespace.
+#
+# Usage: check_time_sync [-w <milliseconds>] [-c <milliseconds>]
+#   -w  WARNING when the clock is this far off (default 500)
+#   -c  CRITICAL when the clock is this far off (default 5000)
+#
+# Returns:
+#   0 (OK) - Synchronised and within the limits
+#   1 (WARNING) - Offset over the warning limit
+#   2 (CRITICAL) - Not synchronised, or offset over the critical limit
+#   3 (UNKNOWN) - The host could not be asked
+
+# Nagios exit codes
+OK=0
+WARNING=1
+CRITICAL=2
+UNKNOWN=3
+
+WARN_MS=500
+CRIT_MS=5000
+
+while getopts ":w:c:h" opt; do
+    case "$opt" in
+        w) WARN_MS="$OPTARG" ;;
+        c) CRIT_MS="$OPTARG" ;;
+        h) sed -n '3,17p' "$0" | sed 's/^# \{0,1\}//'; exit $UNKNOWN ;;
+        *) echo "UNKNOWN - Usage: check_time_sync [-w <milliseconds>] [-c <milliseconds>]"; exit $UNKNOWN ;;
+    esac
+done
+
+case "$WARN_MS$CRIT_MS" in
+    *[!0-9]*|"") echo "UNKNOWN - The limits must be whole milliseconds"; exit $UNKNOWN ;;
+esac
+
+# Runs a command of the host in the host's mount namespace
+on_host() {
+    nsenter --target 1 --mount -- "$@" 2>/dev/null
+}
+
+SYNCED=$(on_host timedatectl show -p NTPSynchronized --value)
+if [ $? -ne 0 ] || [ -z "$SYNCED" ]; then
+    echo "UNKNOWN - Cannot ask the host for its time status (timedatectl)"
+    exit $UNKNOWN
+fi
+
+if [ "$SYNCED" != "yes" ]; then
+    echo "CRITICAL - The clock is not synchronised"
+    exit $CRITICAL
+fi
+
+if STATUS=$(on_host chronyc -n tracking) && [ -n "$STATUS" ]; then
+    # "Reference ID    : 0A000001 (10.0.0.1)"
+    # "System time     : 0.000012345 seconds fast of NTP time"
+    SERVER=$(echo "$STATUS" | sed -n 's/^Reference ID *: *[^ ]* *(\(.*\))$/\1/p')
+    OFFSET=$(echo "$STATUS" | awk -F': *' '/^System time/ {split($2, a, " "); printf "%.3fms", a[1]*1000}')
+else
+    # "       Server: 10.0.0.1 (10.0.0.1)"
+    # "       Offset: -2.940ms"
+    STATUS=$(on_host timedatectl timesync-status)
+    SERVER=$(echo "$STATUS" | sed -n 's/^ *Server: *//p' | sed 's/ (.*)$//')
+    OFFSET=$(echo "$STATUS" | sed -n 's/^ *Offset: *//p')
+fi
+
+# The offset reads like "-2.940ms", "+1.2s" or "350us"; make it milliseconds.
+MS=$(echo "$OFFSET" | awk '{
+    v=$0; sub(/^[+-]/, "", v)
+    if (v ~ /us$/) { sub(/us$/, "", v); v = v / 1000 }
+    else if (v ~ /ms$/) { sub(/ms$/, "", v) }
+    else if (v ~ /min/) { v = 999999 }
+    else if (v ~ /s$/) { sub(/s$/, "", v); v = v * 1000 }
+    else { v = -1 }
+    printf "%d", v + 0.5 }')
+
+if [ -z "$OFFSET" ] || [ "$MS" -lt 0 ]; then
+    echo "OK - Synchronised (offset not reported yet)"
+    exit $OK
+fi
+
+PERF="offset=${MS}ms;$WARN_MS;$CRIT_MS;0"
+
+if [ "$MS" -ge "$CRIT_MS" ]; then
+    echo "CRITICAL - $OFFSET off, server $SERVER | $PERF"
+    exit $CRITICAL
+fi
+if [ "$MS" -ge "$WARN_MS" ]; then
+    echo "WARNING - $OFFSET off, server $SERVER | $PERF"
+    exit $WARNING
+fi
+echo "OK - Synchronised, $OFFSET off, server $SERVER | $PERF"
+exit $OK
