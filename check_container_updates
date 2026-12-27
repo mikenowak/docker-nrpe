@@ -7,6 +7,9 @@ UNKNOWN=3
 
 # Configuration
 EXCLUDE_CONTAINERS="nrpe" # Add more containers to exclude, space-separated
+# Containers of a GitLab Runner (jobs and cache helpers): they come and go, and
+# their images are chosen by the jobs. The same pattern is in nrpe.cfg.
+EXCLUDE_PATTERN='^runner-[0-9a-zA-Z_-]+-(project-[0-9]+-concurrent-[0-9]+|cache-[0-9a-f]{32})-'
 MAX_AGE_CRITICAL=7 # Days - 7+ days old is critical
 MIN_AGE_WARNING=1  # Only warn if update is at least 1 day old
 
@@ -27,6 +30,7 @@ docker_cmd() {
 # Function to check if string is in exclude list
 is_excluded() {
     local container_name=$1
+    [[ "$container_name" =~ $EXCLUDE_PATTERN ]] && return 0
     for excluded in $EXCLUDE_CONTAINERS; do
         if [ "$container_name" == "$excluded" ]; then
             return 0
