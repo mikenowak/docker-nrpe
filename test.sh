@@ -14,6 +14,11 @@ cd "$(dirname "$0")" || exit 1
 IMAGE="${1:-}"
 NAME="nrpe-test-$$"
 CLIENT="${NAME}-client"
+# Named like the containers of a GitLab Runner, and one that only looks similar
+HASH="0123456789abcdef0123456789abcdef"
+JOB="runner-test$$-project-1-concurrent-0-$HASH-build"
+CACHE="runner-test$$-cache-$HASH-set-permission-0123456789abcdef"
+OTHER="runner-test$$-cache-server"
 NAGIOS_SERVER="192.0.2.10"
 PLUGIN_DIR="/usr/lib/monitoring-plugins"
 # check_nrpe is not part of the image, so it runs from a throwaway container
@@ -34,7 +39,7 @@ fail() {
 }
 
 cleanup() {
-    docker rm -f "$CLIENT" "$NAME" >/dev/null 2>&1
+    docker rm -f "$CLIENT" "$NAME" "$JOB" "$CACHE" "$OTHER" >/dev/null 2>&1
 }
 trap cleanup EXIT
 
@@ -118,6 +123,30 @@ for c in check_docker_health check_docker_status; do
         *) fail "$c via NRPE answers" "$out" ;;
     esac
 done
+
+# Stopped containers of a GitLab Runner are left out, any other is reported
+for c in "$JOB" "$CACHE" "$OTHER"; do
+    docker create --name "$c" "$CLIENT_IMAGE" true >/dev/null || fail "create $c"
+done
+out=$(nrpe -c check_docker_status)
+case "$out" in
+    *"$JOB"*|*"$CACHE"*) fail "check_docker_status leaves out GitLab Runner containers" "$out" ;;
+    *"$OTHER"*) pass "check_docker_status leaves out GitLab Runner containers" ;;
+    *) fail "check_docker_status reports other stopped containers" "$out" ;;
+esac
+
+# check_container_updates reaches Docker through nsenter, which needs the
+# host's namespaces: a stand-in lists the three names instead
+out=$(docker exec -e DEBUG=1 -e NAMES="$JOB $CACHE $OTHER" "$NAME" sh -c '
+    mkdir -p /tmp/stub
+    printf "%s\n" "#!/bin/sh" "case \"\$*\" in *\"ps --format\"*) for n in \$NAMES; do printf \"%s\\tid\\timage\\n\" \"\$n\"; done ;; esac" > /tmp/stub/nsenter
+    chmod +x /tmp/stub/nsenter
+    PATH=/tmp/stub:$PATH '"$PLUGIN_DIR"'/check_container_updates' 2>&1)
+case "$out" in
+    *"$JOB"*|*"$CACHE"*) fail "check_container_updates leaves out GitLab Runner containers" "$out" ;;
+    *"$OTHER"*) pass "check_container_updates leaves out GitLab Runner containers" ;;
+    *) fail "check_container_updates looks at other containers" "$out" ;;
+esac
 
 # 5. NAGIOS_SERVER is applied to allowed_hosts
 allowed=$(docker exec "$NAME" grep '^allowed_hosts=' /etc/nrpe.cfg 2>&1)
