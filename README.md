@@ -107,6 +107,10 @@ Swarm services do not support `privileged`, `pid: host` or `ipc: host`, so check
 
 If you need those checks, run the container on each node with the Docker Compose example above instead of as a stack. `check_swarm` only returns swarm information on manager nodes.
 
+## Checking images of a private registry
+
+`check_container_updates` looks images up anonymously. For one private registry, mount a file with its login at `/run/secrets/registry-creds` (or name another path in `REGISTRY_CREDS_FILE`): a single line `<registry host> <user>:<token>`. Images of that registry are looked up with the login, all others without, so it never goes to another registry. The registry's CA has to be trusted inside the container, for example by mounting the host's `/etc/ssl/certs/ca-certificates.crt` read-only over the one of the image.
+
 ## Health Check
 
 The image has a `HEALTHCHECK` that runs `check_nrpe -H 127.0.0.1` every 30 seconds, so `docker ps` shows whether NRPE is answering:

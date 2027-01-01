@@ -77,6 +77,26 @@ if command -v skopeo >/dev/null 2>&1; then
     use_skopeo=1
 fi
 
+# The login for one private registry, when the host mounts a file for it: a
+# single line "<registry host> <user>:<token>". Images of that registry are
+# looked up with it, all others anonymously, so the login never goes to another
+# registry. skopeo gets it through a temporary auth file, not on its command line.
+REGISTRY_CREDS_FILE=${REGISTRY_CREDS_FILE:-/run/secrets/registry-creds}
+creds_host=""
+authfile=""
+if [ -r "$REGISTRY_CREDS_FILE" ]; then
+    IFS=' ' read -r creds_host creds_login < "$REGISTRY_CREDS_FILE"
+    if [ -n "$creds_host" ] && [ -n "$creds_login" ]; then
+        authfile=$(mktemp) || authfile=""
+    fi
+    if [ -n "$authfile" ]; then
+        trap 'rm -f "$authfile"' EXIT
+        printf '{"auths":{"%s":{"auth":"%s"}}}' "$creds_host" \
+            "$(printf '%s' "$creds_login" | base64 | tr -d '\n')" > "$authfile"
+    fi
+    unset creds_login
+fi
+
 # Check each container
 while IFS=$'\t' read -r name id image; do
     # Skip if container is in exclude list or if line is empty
@@ -110,7 +130,11 @@ while IFS=$'\t' read -r name id image; do
     if [ $use_skopeo -eq 1 ]; then
         debug_log "  Using Skopeo to check: $image"
         # Use skopeo to inspect the image - it handles multi-arch correctly
-        skopeo_output=$(skopeo inspect --no-tags --override-os linux "docker://$image" 2>&1)
+        skopeo_auth=()
+        if [ -n "$authfile" ] && [[ "$image" == "$creds_host/"* ]]; then
+            skopeo_auth=(--authfile "$authfile")
+        fi
+        skopeo_output=$(skopeo inspect "${skopeo_auth[@]}" --no-tags --override-os linux "docker://$image" 2>&1)
         skopeo_exit=$?
 
         debug_log "  Skopeo exit code: $skopeo_exit"

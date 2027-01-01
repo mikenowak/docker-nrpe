@@ -148,6 +148,48 @@ case "$out" in
     *) fail "check_container_updates looks at other containers" "$out" ;;
 esac
 
+# With a login file mounted, the images of that registry are looked up with it
+# and no others; the temporary auth file is gone afterwards. Stand-ins for
+# nsenter (Docker of the host) and skopeo record what they are asked.
+docker exec -i "$NAME" sh -c 'mkdir -p /tmp/stub2 && cat > /tmp/stub2/nsenter && chmod +x /tmp/stub2/nsenter' <<'STUB'
+#!/bin/sh
+case "$*" in
+    *"ps --format"*) printf 'one\tid1\tregistry.example/test/app:1\ntwo\tid2\tother/app:2\n' ;;
+    *RepoDigests*) echo "x@sha256:aaaa" ;;
+    *"{{.Image}}"*) echo "sha256:img" ;;
+esac
+STUB
+docker exec -i "$NAME" sh -c 'cat > /tmp/stub2/skopeo && chmod +x /tmp/stub2/skopeo' <<'STUB'
+#!/bin/sh
+echo "$*" >> /tmp/stub2/skopeo.log
+while [ $# -gt 0 ]; do
+    [ "$1" = "--authfile" ] && cat "$2" >> /tmp/stub2/auth.log
+    shift
+done
+echo '{"Digest":"sha256:aaaa","Created":"2020-01-01T00:00:00Z"}'
+STUB
+out=$(docker exec -e REGISTRY_CREDS_FILE=/tmp/stub2/creds "$NAME" sh -c '
+    echo "registry.example user:secret" > /tmp/stub2/creds
+    PATH=/tmp/stub2:$PATH '"$PLUGIN_DIR"'/check_container_updates
+    echo "--- log"; cat /tmp/stub2/skopeo.log
+    echo "--- auth"; cat /tmp/stub2/auth.log
+    echo "--- left"; find /tmp -maxdepth 1 -name "tmp.*"' 2>&1)
+log_of() { printf '%s\n' "$out" | sed -n '/^--- log/,/^--- auth/p'; }
+if log_of | grep 'registry.example/test/app:1' | grep -q -- '--authfile' \
+    && ! log_of | grep 'other/app:2' | grep -q -- '--authfile'; then
+    pass "check_container_updates sends the login to its own registry only"
+else
+    fail "check_container_updates sends the login to its own registry only" "$out"
+fi
+case "$out" in
+    *'"auth":"dXNlcjpzZWNyZXQ="'*) pass "check_container_updates writes the login into the auth file" ;;
+    *) fail "check_container_updates writes the login into the auth file" "$out" ;;
+esac
+case "$(printf '%s\n' "$out" | sed -n '/^--- left/,$p')" in
+    *"/tmp/tmp."*) fail "check_container_updates removes its auth file" "$out" ;;
+    *) pass "check_container_updates removes its auth file" ;;
+esac
+
 # 5. NAGIOS_SERVER is applied to allowed_hosts
 allowed=$(docker exec "$NAME" grep '^allowed_hosts=' /etc/nrpe.cfg 2>&1)
 if [ "$allowed" = "allowed_hosts=127.0.0.1,$NAGIOS_SERVER" ]; then
