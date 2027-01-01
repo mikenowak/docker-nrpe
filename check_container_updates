@@ -97,10 +97,11 @@ while IFS=$'\t' read -r name id image; do
 
     debug_log "  Image ID: $current_image_id"
 
-    # Get RepoDigests from the local image - this is what was pulled from the registry
-    # Extract just the sha256 hash
-    current_repo_digest=$(docker_cmd inspect "$current_image_id" --format '{{range .RepoDigests}}{{println .}}{{end}}' 2>/dev/null | grep -o 'sha256:[a-f0-9]*' | head -1)
-    debug_log "  Current RepoDigest: $current_repo_digest"
+    # Get RepoDigests from the local image - this is what was pulled from the registry.
+    # An image has several when the registry pushed the same tag again and the host
+    # pulled both builds (they share one image ID), so keep them all.
+    current_repo_digests=$(docker_cmd inspect "$current_image_id" --format '{{range .RepoDigests}}{{println .}}{{end}}' 2>/dev/null | grep -o 'sha256:[a-f0-9]*')
+    debug_log "  Current RepoDigests: $(echo $current_repo_digests)"
 
     remote_digest=""
     new_image_created=""
@@ -205,21 +206,20 @@ for m in manifests:
     fi
 
     # Normalize digests for comparison (remove sha256: prefix if present)
-    current_short=$(echo "$current_repo_digest" | sed 's/sha256://')
     remote_short=$(echo "$remote_digest" | sed 's/sha256://')
 
     # If we don't have a RepoDigest for the current image, skip it
     # (This means the image was built locally or we can't reliably track it)
-    if [ -z "$current_short" ]; then
+    if [ -z "$current_repo_digests" ]; then
         debug_log "  Skipping: No RepoDigest available"
         skipped+=("$service_name [no-repodigest]")
         continue
     fi
 
-    debug_log "  Comparing: current=$current_short vs remote=$remote_short"
+    debug_log "  Comparing: remote=$remote_short against the local RepoDigests"
 
-    # Compare digests - if different, update is available
-    if [ "$current_short" != "$remote_short" ]; then
+    # An update is available only when none of the local digests is the remote one
+    if ! grep -qx "sha256:$remote_short" <<< "$current_repo_digests"; then
         debug_log "  UPDATE AVAILABLE!"
         age_days=-1  # -1 means unknown age
 
